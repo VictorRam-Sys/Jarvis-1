@@ -1,0 +1,61 @@
+<!doctype html><meta charset="utf-8"><title>J.A.R.V.I.S.</title>
+<style>
+*{box-sizing:border-box}body{margin:0;height:100vh;display:grid;grid-template-columns:240px 1fr 260px;gap:12px;padding:12px;background:#030B16;color:#E4F7FF;font:14px Segoe UI,sans-serif}
+section{background:#071625;border:1px solid #00F0FF55;padding:14px;overflow:auto;min-height:0;clip-path:polygon(14px 0,100% 0,100% calc(100% - 14px),calc(100% - 14px) 100%,0 100%,0 14px)}
+h1,h2{color:#00F0FF;font:600 15px Bahnschrift,sans-serif;letter-spacing:.12em}
+main{display:flex;flex-direction:column;min-height:0;gap:8px}canvas{flex:1;min-height:0;width:100%;cursor:grab}
+#chat{height:30%;flex:none}meter{width:100%;height:14px}
+input{flex:1;background:#030B16;border:1px solid #00F0FF77;color:inherit;padding:10px}
+button{background:#071625;color:#00F0FF;border:1px solid #00F0FF77;padding:8px 10px;margin:2px;cursor:pointer}
+button:hover,button:focus-visible{background:#0077FF;color:#fff}form{display:flex}#clock{font:32px Consolas,monospace}p{margin:6px 0;white-space:pre-wrap}
+</style>
+<section><h2>System vitals</h2><div id="v">Connecting…</div><h2>Commands</h2><div id="cmds"></div></section>
+<main><h1>J.A.R.V.I.S. <small id="state">Ready</small></h1><canvas id="c"></canvas>
+<section id="chat"></section>
+<form id="f"><input id="i" placeholder="Ask, or type: open chrome" autocomplete="off"><button>Send</button><button type="button" id="stop">Stop voice</button></form></main>
+<section><div id="clock"></div><div id="date"></div><h2>Memory</h2><div id="mem">Say “remember …” to save something.</div></section>
+<script>
+const $=id=>document.getElementById(id), el=(tag,text,parent)=>{const e=document.createElement(tag);e.textContent=text;parent.append(e);return e};
+let busy=false,spin=0,tilt=.35,drag;
+async function send(text){
+  if(!text||busy)return;busy=true;$('state').textContent='Thinking';
+  el('p','You: '+text,$('chat'));
+  const r=await pywebview.api.send(text);
+  el('p','JARVIS: '+r,$('chat'));$('chat').scrollTop=1e9;
+  const u=new SpeechSynthesisUtterance(r);
+  u.voice=speechSynthesis.getVoices().find(v=>v.lang==='en-GB')||null;
+  speechSynthesis.speak(u);busy=false;$('state').textContent='Ready';memory();
+}
+async function memory(){
+  const rows=await pywebview.api.memories();if(!rows.length){$('mem').textContent='Say “remember …” to save something.';return}
+  $('mem').textContent='';
+  for(const [id,t] of rows){const p=el('p',t+' ',$('mem'));el('button','Delete',p).onclick=async()=>{await pywebview.api.forget(id);memory()}}
+}
+async function vitals(){
+  const v=await pywebview.api.vitals();$('v').textContent='';
+  for(const [n,x] of [['CPU',v.cpu],['RAM',v.ram],[v.charging?'Battery, charging':'Battery',v.battery]]){
+    el('p',n+': '+(x===null?'not detected':x+'%'),$('v'));if(x!==null){const m=el('meter','',$('v'));m.max=100;m.value=x}}
+}
+for(const c of ['open chrome','open vs code','open terminal','open spotify','open calculator','open notepad','open file explorer','previous track','play','next track','volume down','volume up','mute','system status'])
+  el('button',c,$('cmds')).onclick=()=>send(c);
+$('f').onsubmit=e=>{e.preventDefault();send($('i').value.trim());$('i').value=''};
+$('stop').onclick=()=>speechSynthesis.cancel();
+addEventListener('pywebviewready',()=>{memory();vitals();setInterval(vitals,1000)});
+setInterval(()=>{const d=new Date();$('clock').textContent=d.toLocaleTimeString();$('date').textContent=d.toDateString()},500);
+const c=$('c'),g=c.getContext('2d'),dots=[];
+for(let la=-75;la<=75;la+=10)for(let lo=0;lo<360;lo+=6)dots.push([la*Math.PI/180,lo*Math.PI/180]);
+c.onpointerdown=e=>{drag=[e.clientX,e.clientY];c.setPointerCapture(e.pointerId)};c.onpointerup=()=>drag=null;
+c.onpointermove=e=>{if(drag){spin+=(e.clientX-drag[0])/150;tilt+=(e.clientY-drag[1])/200;drag=[e.clientX,e.clientY]}};
+(function draw(t){
+  const w=c.width=c.clientWidth,h=c.height=c.clientHeight,R=Math.min(w,h)*.36;
+  if(!drag)spin+=busy?.02:.003;
+  g.translate(w/2,h/2);
+  for(const [la,lo] of dots){const x=Math.cos(la)*Math.sin(lo+spin),z0=Math.cos(la)*Math.cos(lo+spin),y0=Math.sin(la),
+    y=y0*Math.cos(tilt)-z0*Math.sin(tilt),z=y0*Math.sin(tilt)+z0*Math.cos(tilt);
+    g.fillStyle=`rgba(0,240,255,${z>0?.3+z*.7:.1})`;g.fillRect(x*R,-y*R,2,2)}
+  g.strokeStyle='#0077FF';
+  for(let k=0;k<72;k++){const a=k/72*Math.PI*2,len=speechSynthesis.speaking?8+Math.random()*18:5;
+    g.beginPath();g.moveTo(Math.cos(a)*R*1.15,Math.sin(a)*R*1.15);g.lineTo(Math.cos(a)*(R*1.15+len),Math.sin(a)*(R*1.15+len));g.stroke()}
+  requestAnimationFrame(draw);
+})();
+</script>
