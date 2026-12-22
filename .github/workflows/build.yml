@@ -1,0 +1,30 @@
+name: Build JARVIS
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pywebview==5.3.2 psutil==6.1.1 pyinstaller==6.11.1
+      - run: pyinstaller --onefile --noconsole --name JARVIS --add-data "ui.html;." app.py
+      - name: Smoke test the packaged app
+        shell: pwsh
+        run: |
+          $p = Start-Process dist\JARVIS.exe --selftest -PassThru
+          if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "Self-test timed out" }
+          if ($p.ExitCode -ne 0) { throw "Self-test failed" }
+      - name: Build installer
+        shell: pwsh
+        run: |
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer.iss
+          (Get-FileHash release\JARVIS-Setup.exe).Hash | Out-File release\SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JARVIS-Setup
+          path: release/
