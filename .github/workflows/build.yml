@@ -13,9 +13,6 @@ jobs:
           python-version: "3.12"
       - run: pip install pywebview==5.3.2 psutil==6.1.1 pyinstaller==6.11.1
       - run: pyinstaller --onefile --noconsole --name JARVIS --add-data "ui.html;." app.py
-      - name: Smoke test the packaged app
-        shell: pwsh
-        run: |
           $p = Start-Process dist\JARVIS.exe --selftest -PassThru
           if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "Self-test timed out" }
           if ($p.ExitCode -ne 0) { throw "Self-test failed" }
