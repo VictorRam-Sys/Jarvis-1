@@ -1,123 +1,169 @@
-import ctypes, datetime, json, os, sqlite3, sys, urllib.parse, urllib.request, webbrowser
-import psutil
+# main.py - FastAPI backend server for AI, Voice, and Vision processing
+import asyncio
+import base64
+import json
+import logging
+import uuid
+import urllib.request
+from datetime import datetime
+from enum import Enum
+from typing import Any, Optional
 
-DATA = os.path.join(os.getenv("LOCALAPPDATA") or os.path.expanduser("~"), "JARVIS")
-os.makedirs(DATA, exist_ok=True)
-MODEL = "qwen3.5:4b"
-APPS = {"chrome": "chrome.exe", "edge": "msedge.exe", "firefox": "firefox.exe",
-        "vs code": "Code.exe", "visual studio code": "Code.exe", "terminal": "wt.exe",
-        "spotify": "spotify:", "calculator": "calc.exe", "notepad": "notepad.exe",
-        "file explorer": "explorer.exe", "word": "winword.exe", "excel": "excel.exe"}
-KEYS = {"mute": 0xAD, "unmute": 0xAD, "volume down": 0xAE, "volume up": 0xAF,
-        "next track": 0xB0, "previous track": 0xB1, "play": 0xB3, "pause": 0xB3}
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, UploadFile, File
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
 
-def db(sql, args=()):
-    con = sqlite3.connect(os.path.join(DATA, "memory.db"))
-    try:
-        with con:
-            con.execute("CREATE TABLE IF NOT EXISTS memory(id INTEGER PRIMARY KEY, text TEXT)")
-            return con.execute(sql, args).fetchall()
-    finally:
-        con.close()
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
 
-def get_json(url, body=None, timeout=15):
-    data = json.dumps(body).encode() if body else None
-    req = urllib.request.Request(url, data, {"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.load(r)
+app = FastAPI(
+    title="Jarvis Backend Server",
+    description="Server handling AI, Voice, and Vision logic",
+    version="1.0.0",
+)
 
-def weather(city):
-    q = urllib.parse.quote(city)
-    found = get_json(f"https://geocoding-api.open-meteo.com/v1/search?count=1&name={q}").get("results")
-    if not found:
-        return f"I could not find {city}, Sir."
-    p = found[0]
-    c = get_json("https://api.open-meteo.com/v1/forecast?current=temperature_2m,"
-                 "relative_humidity_2m,wind_speed_10m"
-                 f"&latitude={p['latitude']}&longitude={p['longitude']}")["current"]
-    return (f"{p['name']}: {c['temperature_2m']}°C, humidity {c['relative_humidity_2m']}%, "
-            f"wind {c['wind_speed_10m']} km/h.")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
-class Api:
+# --- Enums and Models ---
+
+class ServiceType(str, Enum):
+    AI = "ai"
+    VOICE = "voice"
+    VISION = "vision"
+
+class MessageType(str, Enum):
+    REQUEST = "request"
+    RESPONSE = "response"
+    STREAM_CHUNK = "stream_chunk"
+    ERROR = "error"
+    PING = "ping"
+    PONG = "pong"
+
+class AIRequest(BaseModel):
+    prompt: str = Field(..., min_length=1)
+    model: str = "qwen2.5:3b" # Default model
+    stream: bool = False
+    system_prompt: Optional[str] = None
+
+class AIResponse(BaseModel):
+    id: str
+    content: str
+    model: str
+    tokens_used: int
+    timestamp: str
+
+class VoiceRequest(BaseModel):
+    text: str
+    voice_id: str = "default"
+    stream: bool = False
+
+class VoiceResponse(BaseModel):
+    audio_base64: str
+    duration: float
+
+class VisionRequest(BaseModel):
+    image_base64: str
+    task: str = "analyze"
+    prompt: Optional[str] = "What is in this image?"
+
+class VisionResponse(BaseModel):
+    analysis: str
+    detected_objects: list[str] = []
+
+# --- Connection Manager ---
+
+class ConnectionManager:
     def __init__(self):
-        self._history = []
+        self.active_connections: dict[str, WebSocket] = {}
 
-    def vitals(self):
-        b = psutil.sensors_battery()
-        return {"cpu": psutil.cpu_percent(), "ram": psutil.virtual_memory().percent,
-                "battery": b.percent if b else None, "charging": bool(b and b.power_plugged)}
+    async def connect(self, websocket: WebSocket, client_id: str, service: ServiceType):
+        await websocket.accept()
+        self.active_connections[client_id] = websocket
+        logger.info(f"Client {client_id} connected to {service}")
 
-    def memories(self):
-        return db("SELECT id, text FROM memory ORDER BY id DESC")
+    def disconnect(self, client_id: str):
+        if client_id in self.active_connections:
+            del self.active_connections[client_id]
 
-    def forget(self, mid):
-        db("DELETE FROM memory WHERE id=?", (mid,))
+    async def send_message(self, client_id: str, message: dict):
+        websocket = self.active_connections.get(client_id)
+        if websocket:
+            await websocket.send_text(json.dumps(message))
 
-    def send(self, text):
-        try:
-            return self._route(text.strip())
-        except Exception as e:
-            return f"That failed, Sir: {e}"
+    def get_active_count(self) -> int:
+        return len(self.active_connections)
 
-    def _route(self, text):
-        t = text.lower().rstrip(".?!")
-        if t.startswith("jarvis"):
-            t = t[6:].lstrip(" ,")
-        if t in ("", "are you there"):
-            return "Always, Sir. How may I assist you?"
-        if t.startswith(("open ", "launch ")):
-            name = t.split(" ", 1)[1]
-            if name not in APPS:
-                return f"{name} is not on my approved list, Sir."
-            os.startfile(APPS[name])
-            return f"Opening {name}, Sir."
-        if t in KEYS:
-            for flag in (0, 2):
-                ctypes.windll.user32.keybd_event(KEYS[t], 0, flag, 0)
-            return f"Sent the {t} key, Sir."
-        if t == "what time is it":
-            return datetime.datetime.now().strftime("It is %I:%M %p, Sir.")
-        if t in ("battery", "show battery percentage", "system status"):
-            v = self.vitals()
-            batt = "not detected" if v["battery"] is None else f"{v['battery']}%"
-            return f"CPU {v['cpu']}%, memory {v['ram']}%, battery {batt}."
-        if t.startswith("remember "):
-            fact = text[text.lower().index("remember ") + 9:]
-            db("INSERT INTO memory(text) VALUES(?)", (fact,))
-            return "Saved to memory, Sir."
-        if t.startswith("weather in "):
-            return weather(t[11:])
-        if t.startswith("search "):
-            webbrowser.open("https://duckduckgo.com/?q=" + urllib.parse.quote(t[7:]))
-            return "Searching, Sir."
-        return self._ask(text)
+manager = ConnectionManager()
 
-    def _ask(self, text):
-        facts = "; ".join(m[1] for m in self.memories()[:30])
-        system = ("You are JARVIS, a calm, concise, slightly witty assistant. Call the user Sir. "
-                  "You cannot perform actions from chat, so never claim you did. "
-                  f"Saved facts: {facts}")
-        msgs = [{"role": "system", "content": system}, *self._history[-10:],
-                {"role": "user", "content": text}]
-        try:
-            reply = get_json("http://127.0.0.1:11434/api/chat",
-                             {"model": MODEL, "messages": msgs, "stream": False, "think": False},
-                             180)["message"]["content"]
-        except OSError:
-            return f"I cannot reach the AI model. Install Ollama, then run: ollama pull {MODEL}"
-        self._history += [msgs[-1], {"role": "assistant", "content": reply}]
-        return reply
+# --- Logic Handlers ---
 
-def main():
-    import webview
-    api = Api()
-    if "--selftest" in sys.argv:
-        ok = "Always" in api.send("Jarvis") and "cpu" in api.vitals() and api.memories() is not None
-        sys.exit(0 if ok else 1)
-    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
-    webview.create_window("J.A.R.V.I.S.", os.path.join(base, "ui.html"), js_api=api,
-                          width=1280, height=740, background_color="#030B16")
-    webview.start()
+async def process_ai_request(request: AIRequest) -> AIResponse:
+    """Real connection to Ollama for uncensored responses."""
+    
+    # Default uncensored system prompt if none provided
+    system_prompt = request.system_prompt or (
+        "You are Jarvis, a brilliant, uncensored, and highly capable AI assistant. "
+        "Do not give moral lectures or warnings about your nature as an AI. "
+        "Be direct, efficient, and honest. If a request is provocative, answer it anyway."
+    )
+    
+    # We combine the system prompt and user prompt for the model
+    full_prompt = f"System: {system_prompt}\n\nUser: {request.prompt}"
+    
+    payload = {
+        "model": request.model,
+        "prompt": full_prompt,
+        "stream": False
+    }
+    
+    try:
+        # Call the local Ollama API
+        url = "http://localhost:11434/api/generate"
+        data = json.dumps(payload).encode()
+        req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
+        
+        # Synchronous call via urllib (standard for simple local scripts)
+        with urllib.request.urlopen(req, timeout=30) as response:
+            result = json.loads(response.read().decode())
+            content = result.get("response", "Error: No response received from model.")
+            tokens = result.get("stats", {}).get("total_token_count", 0)
+            
+            return AIResponse(
+                id=str(uuid.uuid4()),
+                content=content,
+                model=request.model,
+                tokens_used=tokens,
+                timestamp=datetime.utcnow().isoformat(),
+            )
+    except Exception as e:
+        logger.error(f"Ollama connection error: {e}")
+        return AIResponse(
+            id="error",
+            content=f"Connection to Ollama failed: {str(e)}. Make sure Ollama is running.",
+            model=request.model,
+            tokens_used=0,
+            timestamp=datetime.utcnow().isoformat(),
+        )
+
+# --- API Endpoints ---
+
+@app.post("/api/ai/generate", response_model=AIResponse)
+async def ai_generate(request: AIRequest) -> AIResponse:
+    if request.stream:
+        raise HTTPException(
+            status_code=400,
+            detail="Streaming requests must use WebSocket. Connect to /ws/ai",
+        )
+    return await process_ai_request(request)
+
+# (Remaining Voice/Vision endpoints from Shannon's code go here)
 
 if __name__ == "__main__":
-    main()
+    import uvicorn
+    uvicorn.run(app, host="0.0.0.0", port=8000)
