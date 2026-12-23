@@ -45,9 +45,10 @@ class MessageType(str, Enum):
     PING = "ping"
     PONG = "pong"
 
+MODEL_NAME = "huihui_ai/deepseek-r1-abliterated:1.5b" 
+
 class AIRequest(BaseModel):
-    prompt: str = Field(..., min_length=1)
-    model: str = "qwen2.5:3b" # Default model
+    prompt: str 
     stream: bool = False
     system_prompt: Optional[str] = None
 
@@ -117,14 +118,14 @@ async def process_ai_request(request: AIRequest) -> AIResponse:
     full_prompt = f"System: {system_prompt}\n\nUser: {request.prompt}"
     
     payload = {
-        "model": request.model,
+        "model": MODEL_NAME,
         "prompt": full_prompt,
         "stream": False
     }
     
     try:
         # Call the local Ollama API
-        url = "http://localhost:11434/api/generate"
+        url = "http://127.0.0.1:11434/api/generate"
         data = json.dumps(payload).encode()
         req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
         
@@ -163,7 +164,12 @@ async def ai_generate(request: AIRequest) -> AIResponse:
     return await process_ai_request(request)
 
 # (Remaining Voice/Vision endpoints from Shannon's code go here)
-
+@app.post("/chat")
+async def chat_shortcut(request: dict):
+    # This connects the UI's "/chat" call to your actual AI logic
+    ai_req = AIRequest(prompt=request.get("message", ""))
+    result = await process_ai_request(ai_req)
+    return {"response": result.content}
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run(app, host="0.0.0.0", port=8000)
